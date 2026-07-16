@@ -1,0 +1,171 @@
+# vision_io.py — modulo de conexion TOLERANTE A FALLOS con la OpenMV (hub Pybricks, Port F)
+# Conexion directa OpenMV -> Hub (SIN pasar por la LMS): lee (zona, naranja, morado)
+# publicados por el canal PUPRemote 'cam'.
+#
+# Interfaz compatible con get_vision_data() de vision_remote.py/lms_io.py: (zona, org, mag)
+# Requiere pupremote_hub.py en el proyecto.
+# OpenMV: pruebas_camF_servo/openmv/deteccion_rampa_portF.py (canal 'cam', formato "BBB")
+#
+# RESTRICCION DURA DE PYBRICKS (confirmada con hardware real, 14-jul-2026, ver
+# pruebas_servo_cam/README.md §11 para el analisis completo):
+#   Los objetos de dispositivo (PUPRemoteHub, Motor, sensores...) SOLO pueden
+#   crearse ANTES de que empiece el multitasking (antes de run_task/multitask).
+#   Intentar volver a crear PUPRemoteHub(...) dentro de una tarea en marcha
+#   lanza: RuntimeError: This can only be called before multitasking starts.
+#   -> NO se puede "reconectar" creando un objeto nuevo en caliente.
+#
+# DISEÑO DE ROBUSTEZ (mismo patron que hub/lms_io.py de este mismo proyecto):
+#   - _p se crea UNA sola vez en conectar(), antes de run_task(). Nunca se
+#     vuelve a instanciar. Todo lo que sigue reintenta sobre ESE MISMO objeto.
+#   - El firmware Pybricks moderno resincroniza el puerto solo cuando el
+#     cable vuelve. Por eso basta con seguir llamando process_async()/
+#     call_multitask() sobre el mismo _p: cuando el cable regresa, las
+#     llamadas empiezan a funcionar de nuevo SIN recrear nada.
+#   - Un solo punto reintenta el "keepalive": watchdog(). get_vision_data()
+#     NUNCA reconecta, solo detecta el fallo, marca el estado y vuelve a
+#     lanzar la excepcion para que la tarea que llamo decida que hacer.
+#   - Estados explicitos de depuracion (los mismos 5 que lms_io.py):
+#       OK            -> ultima llamada real funciono
+#       TIMEOUT       -> OSError que NO es "dispositivo ausente" (enlace lento/inestable)
+#       ENODEV        -> el puerto no tiene nada conectado (cable suelto, OpenMV apagada)
+#       RECONECTANDO  -> watchdog() sigue reintentando sobre el mismo objeto
+#       RECUPERADA    -> una llamada acaba de volver a funcionar (transitorio, pasa a OK)
+
+from pupremote_hub import PUPRemoteHub
+from pybricks.parameters import Port
+from pybricks.tools import wait
+
+RETRY_MS = 500
+ENODEV = 19  # errno.ENODEV. Se hardcodea: 'errno' no esta garantizado en Pybricks.
+
+# --- Estados de depuracion (strings, exactamente los pedidos) ---
+EST_OK = "OK"
+EST_TIMEOUT = "TIMEOUT"
+EST_ENODEV = "ENODEV"
+EST_RECONECTANDO = "RECONECTANDO"
+EST_RECUPERADA = "RECUPERADA"
+
+_p = None                  # se crea UNA vez en conectar(); nunca se recrea
+_estado = EST_RECONECTANDO  # hasta que conectar() tenga exito
+_on_cambio_estado = None    # callback opcional: on_cambio_estado(nuevo_estado)
+
+
+def _registrar_canal(p):
+    """canal 'cam' (<=5 caracteres: power=True lo exige) — debe coincidir
+    exactamente con el nombre usado en deteccion_rampa_portF.py."""
+    p.add_channel("cam", to_hub_fmt="BBB")
+
+
+def set_on_cambio_estado(callback):
+    """callback(nuevo_estado:str). Util para actualizar luces/matriz del hub
+    sin que cada tarea tenga que sondear estado() por su cuenta."""
+    global _on_cambio_estado
+    _on_cambio_estado = callback
+
+
+def _set_estado(nuevo):
+    global _estado
+    if nuevo != _estado:
+        print("Cam estado: %s -> %s" % (_estado, nuevo))
+        _estado = nuevo
+        if _on_cambio_estado:
+            _on_cambio_estado(nuevo)
+
+
+def estado():
+    """Ultimo estado conocido del enlace: OK/TIMEOUT/ENODEV/RECONECTANDO/RECUPERADA."""
+    return _estado
+
+
+def esta_ok():
+    """True solo si la ULTIMA llamada real (get_vision_data/process) funciono."""
+    return _estado == EST_OK
+
+
+def _clasificar(e):
+    """ENODEV = puerto sin dispositivo; cualquier otro OSError = TIMEOUT
+    (enlace inestable/lento, no necesariamente un cable suelto)."""
+    if isinstance(e, OSError) and len(e.args) and e.args[0] == ENODEV:
+        return EST_ENODEV
+    return EST_TIMEOUT
+
+
+def _marcar_fallo(e):
+    """Reporta el fallo sobre el MISMO _p (nunca se destruye ni se recrea)."""
+    _set_estado(_clasificar(e))
+
+
+def _marcar_ok():
+    if _estado != EST_OK:
+        _set_estado(EST_RECUPERADA)
+    _set_estado(EST_OK)
+
+
+def conectar(port=Port.F, max_intentos=60, on_intento=None, max_packet_size=16):
+    """Conexion INICIAL bloqueante, ANTES de run_task()/multitask.
+
+    Este es el UNICO lugar de todo el modulo donde se llama a
+    PUPRemoteHub(...). Pybricks no permite crear dispositivos nuevos una
+    vez que el multitasking esta activo (ver cabecera del archivo).
+    """
+    global _p
+    ultimo = None
+    for n in range(1, max_intentos + 1):
+        if on_intento:
+            on_intento(n)
+        try:
+            p = PUPRemoteHub(port, max_packet_size=max_packet_size)
+            _registrar_canal(p)
+            _p = p
+            _set_estado(EST_OK)
+            return p
+        except (OSError, AssertionError) as e:
+            ultimo = e
+            print("Intento", n, ":", e)
+            wait(1000)
+    raise OSError("Sin OpenMV en Port %s: %s" % (port, ultimo))
+
+
+async def get_vision_data():
+    """Lee (zona, naranja, morado) publicados por el canal 'cam'.
+    Lanza OSError si la llamada falla: la tarea que llama decide si lo
+    ignora, lo loguea o espera. Esta funcion NUNCA recrea el enlace."""
+    if _p is None:
+        raise OSError(ENODEV, "OpenMV nunca conectada: llama a conectar() primero")
+    try:
+        r = await _p.call_multitask("cam")
+        _marcar_ok()
+        return r
+    except OSError as e:
+        _marcar_fallo(e)
+        raise
+
+
+async def watchdog():
+    """Tarea supervisor/recuperacion. UNICO lugar que mantiene viva la
+    comunicacion de bajo nivel (process_async) sobre el objeto _p creado en
+    conectar(). Nunca crea un _p nuevo (Pybricks no lo permite en marcha):
+    solo sigue reintentando process_async() hasta que el puerto vuelva.
+
+    Cualquier OSError se clasifica (ENODEV/TIMEOUT) y se reintenta en el
+    siguiente ciclo, sin propagar la excepcion hacia arriba.
+    """
+    if _p is None:
+        raise RuntimeError("vision_io.conectar() debe llamarse antes de watchdog()")
+    while True:
+        try:
+            await _p.process_async()
+            # process_async no deberia retornar por si sola en operacion
+            # normal; si pasa, se trata igual que un fallo transitorio.
+            _marcar_fallo(OSError(ENODEV, "process_async termino"))
+        except OSError as e:
+            _marcar_fallo(e)
+
+        if _estado == EST_OK:
+            await wait(20)
+            continue
+
+        # Backoff visible: se sabe que esta caido (ENODEV/TIMEOUT) y ahora
+        # el watchdog pasa a reintentar activamente sobre el MISMO _p.
+        _set_estado(EST_RECONECTANDO)
+        await wait(RETRY_MS)
