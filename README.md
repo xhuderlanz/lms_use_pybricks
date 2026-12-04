@@ -1,50 +1,50 @@
 # LMS-ESP32 + Pybricks + OpenMV
 
-## Estructura del proyecto
+## Project structure
 
 ```
 lms-esp32-proyecto/
-├── lms/                    # Código que corre en la LMS-ESP32
-│   ├── lib/                #   Librerías (tcs3200.py, etc.)
-│   ├── tests/              #   Pruebas por USB (sin hub)
-│   ├── main*.py            #   Programas para subir como main.py
+├── lms/                    # Code that runs on the LMS-ESP32
+│   ├── lib/                #   Libraries (tcs3200.py, etc.)
+│   ├── tests/              #   USB tests (no hub)
+│   ├── main*.py            #   Programs to upload as main.py
 │   └── boot.py
 │
-├── hub/                    # Código que corre en el Prime Hub (Pybricks)
-│   ├── lms_connect.py      #   Conexión LMS (orden modos compartido)
-│   ├── slots/              #   Slots 1–4 (encender, chat, servo, motor)
-│   ├── pruebas/            #   Ping, chat, LEDs de prueba
-│   ├── tcs3200/            #   Sensor de color TCS3200
-│   └── deportes/           #   Robot rampa + cámara OpenMV
+├── hub/                    # Code that runs on the Prime Hub (Pybricks)
+│   ├── lms_connect.py      #   LMS connection (shared mode order)
+│   ├── slots/              #   Slots 1–4 (power on, chat, servo, motor)
+│   ├── pruebas/            #   Ping, chat, test LEDs
+│   ├── tcs3200/            #   TCS3200 color sensor
+│   └── deportes/           #   Ramp robot + OpenMV camera
 │
-├── openmv/                 # Código que corre en la cámara OpenMV
+├── openmv/                 # Code that runs on the OpenMV camera
 │   └── deportes/
 │
-├── scripts/                # Scripts para subir código a la LMS por USB
-└── docs/                   # Documentación y notas de progreso
+├── scripts/                # Scripts to upload code to the LMS over USB
+└── docs/                   # Documentation and progress notes
 ```
 
-## Subir código a la LMS
+## Upload code to the LMS
 
 ```bash
-./scripts/subir_unificado.sh    # recomendado: servo + TCS3200 juntos
-./scripts/subir_servo.sh        # solo servo (legacy)
+./scripts/subir_unificado.sh    # recommended: servo + TCS3200 together
+./scripts/subir_servo.sh        # servo only (legacy)
 ```
 
-## Orden modos PUPRemote (LMS + hub)
+## PUPRemote mode order (LMS + hub)
 
-Todos los programas hub usan `hub/lms_connect.py` y registran modos **sin saltar**:
+All hub programs use `hub/lms_connect.py` and register modes **without skipping**:
 
 ```
 0=ping  1=servo  2=rgb  3=color
 ```
 
-| Programa hub | Registra hasta |
+| Hub program | Registers up to |
 |--------------|----------------|
 | slot3, slot4, test_cam_lms | `servo` |
 | hub_tcs3200_calib | `rgb` |
 | hub_tcs3200_led | `color` |
 
-## Hub Pybricks
+## Pybricks hub
 
-Copia al proyecto: `pupremote_hub.py`, `lms_connect.py` y el programa que uses.
+Copy to the project: `pupremote_hub.py`, `lms_connect.py` and the program you use.
